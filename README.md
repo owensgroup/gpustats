@@ -1,29 +1,40 @@
 # GPU Statistics
 
-Data sourced from [Wikipedia's NVIDIA GPUs page](https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units), [Wikipedia's AMD GPUs page](https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units), and [Wikipedia's Intel Xe page](https://en.wikipedia.org/wiki/Intel_Xe).
+Data sourced from [Wikipedia's NVIDIA GPUs page](https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units), [Wikipedia's AMD GPUs page](https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units), [Wikipedia's Intel Xe page](https://en.wikipedia.org/wiki/Intel_Xe), and [Wikipedia's Intel Arc page](https://en.wikipedia.org/wiki/Intel_Arc). Boards with more than one GPU (e.g., GeForce GTX 690, Radeon Pro Duo) are left out.
 
-- Memory Bandwidth over Time [[html](plots/Memory Bandwidth over Time.html), [pdf](plots/Memory Bandwidth over Time.pdf)]
-- Memory Bus Width over Time [[html](plots/Memory Bus Width over Time.html), [pdf](plots/Memory Bus Width over Time.pdf)]
-- Memory Capacity over Time [[html](plots/Memory Capacity over Time.html), [pdf](plots/Memory Capacity over Time.pdf)]
-- L2 Cache Size over Time [[html](plots/L2 Cache Size over Time.html), [pdf](plots/L2 Cache Size over Time.pdf)]
-- L2 to DRAM Ratio [[html](plots/L2 to DRAM Ratio.html), [pdf](plots/L2 to DRAM Ratio.pdf)]
-- Memory Bandwidth per Pin over Time [[html](plots/Memory Bandwidth per Pin over Time.html), [pdf](plots/Memory Bandwidth per Pin over Time.pdf)]
-- Processing Power over Time [[html](plots/Processing Power over Time.html), [pdf](plots/Processing Power over Time.pdf)]
-- SM count over Time [[html](plots/SM count over Time.html), [pdf](plots/SM count over Time.pdf)]
-- Shader count over Time [[html](plots/Shader count over Time.html), [pdf](plots/Shader count over Time.pdf)]
-- Die Size over Time [[html](plots/Die Size over Time.html), [pdf](plots/Die Size over Time.pdf)]
-- Transistor Count over Time [[html](plots/Transistor Count over Time.html), [pdf](plots/Transistor Count over Time.pdf)]
-- Feature size over Time [[html](plots/Feature size over Time.html), [pdf](plots/Feature size over Time.pdf)]
-- Clock rate over Time [[html](plots/Clock rate over Time.html), [pdf](plots/Clock rate over Time.pdf)]
-- Release price over Time [[html](plots/Release price over Time.html), [pdf](plots/Release price over Time.pdf)]
-- GFLOPS per Dollar over Time [[html](plots/GFLOPS per Dollar over Time.html), [pdf](plots/GFLOPS per Dollar over Time.pdf)]
-- GFLOPS per Watt over Time [[html](plots/GFLOPS per Watt over Time.html), [pdf](plots/GFLOPS per Watt over Time.pdf)]
-- GFLOPS per Watt vs. Peak Processing Power [[html](plots/GFLOPS per Watt vs. Peak Processing Power.html), [pdf](plots/GFLOPS per Watt vs. Peak Processing Power.pdf)]
-- GFLOPS per Watt vs. Memory Bandwidth [[html](plots/GFLOPS per Watt vs. Memory Bandwidth.html), [pdf](plots/GFLOPS per Watt vs. Memory Bandwidth.pdf)]
-- Arithmetic Intensity over Time [[html](plots/Arithmetic Intensity over Time.html), [pdf](plots/Arithmetic Intensity over Time.pdf)]
-- Arithmetic Intensity vs. Peak Processing Power [[html](plots/Arithmetic Intensity vs. Peak Processing Power.html), [pdf](plots/Arithmetic Intensity vs. Peak Processing Power.pdf)]
-- Arithmetic Intensity vs. Memory Bandwidth [[html](plots/Arithmetic Intensity vs. Memory Bandwidth.html), [pdf](plots/Arithmetic Intensity vs. Memory Bandwidth.pdf)]
-- Power over Time [[html](plots/Power over Time.html), [pdf](plots/Power over Time.pdf)]
-- Power density over Time [[html](plots/Power density over Time.html), [pdf](plots/Power density over Time.pdf)]
-- Transistor density over Time [[html](plots/Transistor density over Time.html), [pdf](plots/Transistor density over Time.pdf)]
-- GFLOPS per Area vs. GFLOPS per Watt [[html](plots/GFLOPS per Area vs. GFLOPS per Watt.html), [pdf](plots/GFLOPS per Area vs. GFLOPS per Watt.pdf)]
+## Trend lines
+
+Every plot over time has exponential trend lines fit to GPUs launched in 2008 or later. Each fit is a least-squares straight line through log(value) against launch date. Its label gives the annual growth rate and the doubling (or halving) time. There are two fits per data series:
+
+- **All GPUs** fits every GPU, so it describes the typical part.
+- **Yearly max** fits only the best GPU launched in each calendar year, so it describes the leading edge. On Processing Power this is labeled "fastest GPUs"; on Feature size the best is the smallest, so it is the yearly minimum.
+
+In the HTML plots, click a trend's legend entry to hide or show it; hover over a line for its R² and the number of GPUs fit. Each over-time plot has two PDFs: one without trend lines and one with the All GPUs trend.
+
+## Plots
+
+- Memory Bandwidth over Time [[html](plots/Memory%20Bandwidth%20over%20Time.html), [pdf](plots/Memory%20Bandwidth%20over%20Time.pdf), [pdf with trend](plots/Memory%20Bandwidth%20over%20Time%20with%20trend.pdf)]
+- Memory Bus Width over Time [[html](plots/Memory%20Bus%20Width%20over%20Time.html), [pdf](plots/Memory%20Bus%20Width%20over%20Time.pdf), [pdf with trend](plots/Memory%20Bus%20Width%20over%20Time%20with%20trend.pdf)]
+- Memory Capacity over Time [[html](plots/Memory%20Capacity%20over%20Time.html), [pdf](plots/Memory%20Capacity%20over%20Time.pdf), [pdf with trend](plots/Memory%20Capacity%20over%20Time%20with%20trend.pdf)]
+- L2 Cache Size over Time [[html](plots/L2%20Cache%20Size%20over%20Time.html), [pdf](plots/L2%20Cache%20Size%20over%20Time.pdf), [pdf with trend](plots/L2%20Cache%20Size%20over%20Time%20with%20trend.pdf)]
+- L2 to DRAM Ratio [[html](plots/L2%20to%20DRAM%20Ratio.html), [pdf](plots/L2%20to%20DRAM%20Ratio.pdf), [pdf with trend](plots/L2%20to%20DRAM%20Ratio%20with%20trend.pdf)]
+- Memory Bandwidth per Pin over Time [[html](plots/Memory%20Bandwidth%20per%20Pin%20over%20Time.html), [pdf](plots/Memory%20Bandwidth%20per%20Pin%20over%20Time.pdf), [pdf with trend](plots/Memory%20Bandwidth%20per%20Pin%20over%20Time%20with%20trend.pdf)]
+- Processing Power over Time [[html](plots/Processing%20Power%20over%20Time.html), [pdf](plots/Processing%20Power%20over%20Time.pdf), [pdf with trend](plots/Processing%20Power%20over%20Time%20with%20trend.pdf)]
+- SM count over Time [[html](plots/SM%20count%20over%20Time.html), [pdf](plots/SM%20count%20over%20Time.pdf), [pdf with trend](plots/SM%20count%20over%20Time%20with%20trend.pdf)]
+- Shader count over Time [[html](plots/Shader%20count%20over%20Time.html), [pdf](plots/Shader%20count%20over%20Time.pdf), [pdf with trend](plots/Shader%20count%20over%20Time%20with%20trend.pdf)]
+- Die Size over Time [[html](plots/Die%20Size%20over%20Time.html), [pdf](plots/Die%20Size%20over%20Time.pdf), [pdf with trend](plots/Die%20Size%20over%20Time%20with%20trend.pdf)]
+- Transistor Count over Time [[html](plots/Transistor%20Count%20over%20Time.html), [pdf](plots/Transistor%20Count%20over%20Time.pdf), [pdf with trend](plots/Transistor%20Count%20over%20Time%20with%20trend.pdf)]
+- Feature size over Time [[html](plots/Feature%20size%20over%20Time.html), [pdf](plots/Feature%20size%20over%20Time.pdf), [pdf with trend](plots/Feature%20size%20over%20Time%20with%20trend.pdf)]
+- Clock rate over Time [[html](plots/Clock%20rate%20over%20Time.html), [pdf](plots/Clock%20rate%20over%20Time.pdf), [pdf with trend](plots/Clock%20rate%20over%20Time%20with%20trend.pdf)]
+- Release price over Time [[html](plots/Release%20price%20over%20Time.html), [pdf](plots/Release%20price%20over%20Time.pdf), [pdf with trend](plots/Release%20price%20over%20Time%20with%20trend.pdf)]
+- GFLOPS per Dollar over Time [[html](plots/GFLOPS%20per%20Dollar%20over%20Time.html), [pdf](plots/GFLOPS%20per%20Dollar%20over%20Time.pdf), [pdf with trend](plots/GFLOPS%20per%20Dollar%20over%20Time%20with%20trend.pdf)]
+- GFLOPS per Watt over Time [[html](plots/GFLOPS%20per%20Watt%20over%20Time.html), [pdf](plots/GFLOPS%20per%20Watt%20over%20Time.pdf), [pdf with trend](plots/GFLOPS%20per%20Watt%20over%20Time%20with%20trend.pdf)]
+- GFLOPS per Watt vs. Peak Processing Power [[html](plots/GFLOPS%20per%20Watt%20vs.%20Peak%20Processing%20Power.html), [pdf](plots/GFLOPS%20per%20Watt%20vs.%20Peak%20Processing%20Power.pdf)]
+- GFLOPS per Watt vs. Memory Bandwidth [[html](plots/GFLOPS%20per%20Watt%20vs.%20Memory%20Bandwidth.html), [pdf](plots/GFLOPS%20per%20Watt%20vs.%20Memory%20Bandwidth.pdf)]
+- Arithmetic Intensity over Time [[html](plots/Arithmetic%20Intensity%20over%20Time.html), [pdf](plots/Arithmetic%20Intensity%20over%20Time.pdf), [pdf with trend](plots/Arithmetic%20Intensity%20over%20Time%20with%20trend.pdf)]
+- Arithmetic Intensity vs. Peak Processing Power [[html](plots/Arithmetic%20Intensity%20vs.%20Peak%20Processing%20Power.html), [pdf](plots/Arithmetic%20Intensity%20vs.%20Peak%20Processing%20Power.pdf)]
+- Arithmetic Intensity vs. Memory Bandwidth [[html](plots/Arithmetic%20Intensity%20vs.%20Memory%20Bandwidth.html), [pdf](plots/Arithmetic%20Intensity%20vs.%20Memory%20Bandwidth.pdf)]
+- Power over Time [[html](plots/Power%20over%20Time.html), [pdf](plots/Power%20over%20Time.pdf), [pdf with trend](plots/Power%20over%20Time%20with%20trend.pdf)]
+- Power density over Time [[html](plots/Power%20density%20over%20Time.html), [pdf](plots/Power%20density%20over%20Time.pdf), [pdf with trend](plots/Power%20density%20over%20Time%20with%20trend.pdf)]
+- Transistor density over Time [[html](plots/Transistor%20density%20over%20Time.html), [pdf](plots/Transistor%20density%20over%20Time.pdf), [pdf with trend](plots/Transistor%20density%20over%20Time%20with%20trend.pdf)]
+- GFLOPS per Area vs. GFLOPS per Watt [[html](plots/GFLOPS%20per%20Area%20vs.%20GFLOPS%20per%20Watt.html), [pdf](plots/GFLOPS%20per%20Area%20vs.%20GFLOPS%20per%20Watt.pdf)]

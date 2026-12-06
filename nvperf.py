@@ -13,6 +13,7 @@ import re
 import os
 import json
 from io import StringIO
+from urllib.parse import quote
 import altair as alt
 from collections import Counter
 
@@ -53,10 +54,7 @@ def find_column(df, name):
     (an exact match wins), or None. Wikipedia editors recapitalize headers
     ("Memory configuration" -> "Memory Configuration"); exact matching made
     every such edit silently drop the column's data."""
-    if name in df.columns:
-        return name
-    key = normalize_name(name)
-    matches = [c for c in df.columns if normalize_name(c) == key]
+    matches = find_columns(df, name)
     return matches[0] if matches else None
 
 
@@ -75,31 +73,43 @@ merge_sources_requested = set()
 merge_sources_found = set()
 
 
-def merge(df, dst, src, replaceNoWithNaN=False, delete=True, silentlySkip=True):
+def find_columns(df, name):
+    """Every column of `df` named `name` up to case and whitespace, exact
+    match first. A concatenation of many tables can hold several spellings
+    at once ("Model (Codename)" and "Model (codename)")."""
+    key = normalize_name(name)
+    matches = [c for c in df.columns if normalize_name(c) == key]
+    return sorted(matches, key=lambda c: c != name)
+
+
+def merge(df, dst, src, replaceNoWithNaN=False, delete=True, silentlySkip=True,
+          transform=None):
+    """Fill nulls in `dst` from `src`, then drop `src`. Every case/whitespace
+    variant of `src` is merged; a variant that is `dst` itself is skipped.
+    `transform` (e.g. a unit conversion) is applied to each variant before
+    merging, so that no variant slips into `dst` unconverted."""
     merge_sources_requested.add(src)
-    found = find_column(df, src)
-    if found == dst:
-        # src is only a case variant of dst and canonicalization already
-        # folded it in; merging dst into itself would drop it.
-        merge_sources_found.add(src)
-        return df
-    if found is None:
-        if silentlySkip:
-            return df
+    variants = find_columns(df, src)
+    if not variants and not silentlySkip:
         raise KeyError(src)
-    merge_sources_found.add(src)
-    src = found
-    df[src] = df[src].replace("\u2014", np.nan)  # em-dash
-    if replaceNoWithNaN:
-        df[src] = df[src].replace("No", np.nan)
-    if dst not in df.columns:
-        df[dst] = df[src]
-    else:
-        # No copy= argument: Copy-on-Write has been active since pandas 3.0, so
-        # the keyword is deprecated and its lazy-copy behavior is the default.
-        df[dst] = df[dst].fillna(df[src]).infer_objects()
-    if delete:
-        df.drop(src, axis=1, inplace=True)
+    if variants:
+        merge_sources_found.add(src)
+    for col in variants:
+        if col == dst:
+            continue
+        df[col] = df[col].replace("\u2014", np.nan)  # em-dash
+        if transform is not None:
+            df[col] = transform(df[col])
+        if replaceNoWithNaN:
+            df[col] = df[col].replace("No", np.nan)
+        if dst not in df.columns:
+            df[dst] = df[col]
+        else:
+            # No copy= argument: Copy-on-Write has been active since pandas
+            # 3.0, so its lazy-copy behavior is the default.
+            df[dst] = df[dst].fillna(df[col]).infer_objects()
+        if delete:
+            df = df.drop(columns=col)
     return df
 
 
@@ -201,18 +211,26 @@ for vendor in ["NVIDIA", "AMD", "Intel"]:
     html = re.sub("\xa0", " ", html)  # non-breaking space -> ' '
     html = re.sub(r"&#160;", " ", html)  # non-breaking space -> ' '
     html = re.sub(r"&nbsp;", " ", html)  # non-breaking space -> ' '
-    html = re.sub(r"<br />", " ", html)  # breaking space -> ' '
+    # line break -> ' '. Match every spelling: Wikipedia's HTML moved from
+    # "<br />" to "<br/>", and an unmatched break glues a cell's lines together
+    # ("1150<br/>2200" base/boost clocks became 11502200 MHz).
+    html = re.sub(r"<br\s*/?>", " ", html, flags=re.IGNORECASE)
     html = re.sub("\u2012", "-", html)  # figure dash -> '-'
     html = re.sub("\u2013", "-", html)  # en-dash -> '-'
     html = re.sub("\u2014", "", html)  # delete em-dash (indicates empty cell)
-    html = re.sub(r"mm<sup>2</sup>", "mm2", html)  # mm^2 -> mm2
+    # <sup> may carry attributes (Wikipedia's current HTML gives footnote
+    # markers an id), so every <sup> pattern below allows them. Matching only
+    # a bare <sup> left all of the NVIDIA page's footnotes in place, turning
+    # "Core config<sup>1</sup>" into the unrecognizable "Core config1".
+    SUP = r"<sup(?:\s[^>]*)?>"
+    html = re.sub(rf"mm{SUP}2</sup>", "mm2", html)  # mm^2 -> mm2
     html = re.sub("<span[^>]*>\u00d7</span>", "\u00d7", html)  # unwrap × from span styling
     # 10^n -> 10n, for any exponent and with optional space after the times
     # sign. This must precede the footnote strip below: that regex cannot tell
     # a real exponent from a reference marker, and would eat the n, silently
     # turning '58 x10<sup>9</sup>' into the unparseable '58 x 10'.
-    html = re.sub("\u00d7\\s*10<sup>(\\d+)</sup>", "\u00d710\\1", html)
-    html = re.sub(r"<sup>[\d\*]+</sup>", "", html)  # delete footnotes (num or *)
+    html = re.sub(rf"\u00d7\s*10{SUP}(\d+)</sup>", "\u00d710\\1", html)
+    html = re.sub(rf"{SUP}[\d\*]+</sup>", "", html)  # delete footnotes (num or *)
     # Editors occasionally typo a span attribute: colspan="2' instead of
     # colspan="2". pandas calls int() on the raw value, so one typo anywhere on
     # the page raises and we get no tables at all. Keep the leading integer (1
@@ -273,8 +291,7 @@ for vendor in ["NVIDIA", "AMD", "Intel"]:
             if (f"{left}.1" == right) or (f"{left} {left}.1" == right):
                 df[left] = df[left] + " " + df[right]
                 deleteCombine.add(right)
-        for col in deleteCombine:
-            df.drop(col, axis=1, inplace=True)
+        df = df.drop(columns=list(deleteCombine))
 
         # Intel Xe has "Arc X" rows that get translated into column names, delete
         df.columns = [re.sub(r" Arc [\w]*$", "", col) for col in df.columns.values]
@@ -403,7 +420,6 @@ df = pd.concat(
 merge_map = {
     "Processing power (GFLOPS) Single precision": [
         "Processing power (GFLOPS)",
-        "Performance (GFLOPS FP32)",
     ],
     "Memory Bandwidth (GB/s)": [
         "Memory configuration Bandwidth (GB/s)",
@@ -418,7 +434,6 @@ merge_map = {
         "Model (Codename)",
         "Model (Code name)",
         "Model name",
-        "Model name (Architecture)",
         "Model (Architecture)",
         "Code name (console model)",
         "Branding and Model",
@@ -428,9 +443,9 @@ merge_map = {
     # Shader clock is a distinct, separately-clocked unit on older NVIDIA
     # GPUs and must NOT be merged in here.
     "Core clock (MHz)": [
-        "Clock rate Base (MHz)",
         "Clock rate (MHz)",
         "Clock speeds Base core clock (MHz)",
+        "Clock speeds Base core (MHz)",  # RTX 40 Laptop; cells are ranges
         "Clock rate Core (MHz)",
         "Clock speed Core (MHz)",
         "Clock speed Average (MHz)",
@@ -439,7 +454,6 @@ merge_map = {
         "Core Clock (MHz) Base",
     ],
     "Core config": [
-        "Core Config",
         "Shaders Core config",
     ],
     "Transistors Die Size": [
@@ -483,35 +497,41 @@ for col in ["TBP", "TDP"]:
 # MB is treated as MiB (within ~5%, matches existing convention).
 for src, scale in [
     ("Cache L2 (MiB)", 1.0),
-    ("L2 Cache(MiB)", 1.0),
     ("Cache L2 (MB)", 1.0),
     ("Cache L2 (KB)", 1.0 / 1024.0),
 ]:
-    if src := find_column(df, src):
-        df[src] = to_number(df[src], scale=scale)
-        df = merge(df, "L2 Cache (MiB)", src)
+    df = merge(df, "L2 Cache (MiB)", src,
+               transform=lambda s, scale=scale: to_number(s, scale=scale))
 for src in ["L2 cache", "Cache L2"]:
-    if src := find_column(df, src):
-        df[src] = to_number(
-            df[src], unit_pattern="KB|KiB|MB|MiB|GB|GiB",
+    df = merge(
+        df, "L2 Cache (MiB)", src,
+        transform=lambda s: to_number(
+            s, unit_pattern="KB|KiB|MB|MiB|GB|GiB",
             unit_table=UNIT_MIB, anchored=False,
-        )
-        df = merge(df, "L2 Cache (MiB)", src)
+        ),
+    )
 
 df["Release Price (USD)"] = df["Release Price (USD)"].str.extract(
     r"^\$?([\d,]+)", expand=False
 )
 
-# filter out {Chips, Code name, Core config}: '^[2-9]\u00d7'
-for col in ["Code name", "Core config"]:
-    df = df[~df[col].str.contains(r"^[2-9]\u00d7", re.UNICODE, na=False)]
-# filter out if Model ends in [xX]2 or is 2<times>
-df = df[~df["Model"].str.contains("[xX]2$", na=False)]
-df = df[~df["Model"].str.contains(r"^2\u00d7$", na=False)]
-# filter out fields that end in <times>2 or start with 2x
-for col in ["Transistors (million)", "Die size (mm2)", "Core config"]:
-    df = df[~df[col].str.contains(r"\u00d7[2-9]$", re.UNICODE, na=False)]
-    df = df[~df[col].str.contains(r"^2x", re.UNICODE, na=False)]
+# Drop multi-GPU boards (two or more GPUs on one card): they aren't one GPU,
+# and their cells hold per-GPU values ("2\u00d7 31.2") that parse as "2".
+# Wikipedia marks them with a leading "2\u00d7"/"2x" ("2\u00d7 8:8:4", "2xG98")
+# or a trailing "X2"/"\u00d72" ("Radeon HD 4870 X2", "295X2") in any of these
+# columns. Case matters: the leading x is lowercase with no space so that
+# "6 Xe cores" is not "6\u00d7", and a hyphen before a trailing X ("GN21-X4",
+# an NVIDIA code name) means it is part of a name.
+multi_gpu = r"^[2-9](?:\s*\u00d7|x)|(?<!-)[xX\u00d7]\s*[2-9]$"
+is_multi = pd.Series(False, index=df.index)
+for col in ["Model", "Code name", "Core config", "Transistors (million)",
+            "Die size (mm2)"]:
+    is_multi |= df[col].astype("string").str.contains(
+        multi_gpu, na=False
+    )
+print(f"dropping {is_multi.sum()} multi-GPU boards")
+dropped_multi_gpu = df.loc[is_multi, ["Vendor", "Model"]]
+df = df[~is_multi]
 
 # Normalize per-precision FLOPS columns into "Processing power (GFLOPS) {prec}
 # precision". Wikipedia spells these headers many ways ("Single precision
@@ -546,16 +566,15 @@ def flops_sources(df, prec, dst):
 for prec in ["Single", "Double", "Half"]:
     dst = f"Processing power (GFLOPS) {prec} precision"
     for src, scale in flops_sources(df, prec, dst):
+        if src not in df.columns:
+            continue  # already merged as a case variant of an earlier source
         # GFLOPS cells are merged as-is: they may hold cross-precision refs
         # ("1/16 SP") resolved below, and the final cleanup extracts numbers.
-        if scale != 1.0:
-            df[src] = to_number(df[src], scale=scale)
-        df = merge(df, dst, src)
-
-# MFLOPS only applies to single precision
-if src := find_column(df, "Performance (MFLOPS FP32)"):
-    df[src] = to_number(df[src], scale=1.0 / 1000.0)
-    df = merge(df, "Processing power (GFLOPS) Single precision", src)
+        df = merge(
+            df, dst, src,
+            transform=None if scale == 1.0
+            else lambda s, scale=scale: to_number(s, scale=scale),
+        )
 
 # Cross-precision refs ("1/16 SP", "2x SP"), final cleanup, and rename.
 # Single precision is processed first so spcol is set before Half/Double
@@ -685,7 +704,6 @@ df["SM count (extracted)"] = df["Core config"].str.extract(r"(\d+) CU", expand=F
 df = merge(df, "SM count", "SM count (extracted)")
 df["SM count (extracted)"] = df["Core config"].str.extract(r"\((\d+)\)", expand=False)
 df = merge(df, "SM count", "SM count (extracted)")
-df = merge(df, "SM count", "SMX count")
 df = merge(df, "SM count", "Execution units")  # Intel
 
 # Simple treatment of fab: just grab the first number
@@ -775,9 +793,11 @@ df["GPU Type"] = np.where(
 #   "nvidia"="#76b900",
 #   "intel"="#0860a8",
 
-colormap = alt.Scale(
-    domain=["AMD", "NVIDIA", "Intel"], range=["#ff0000", "#76b900", "#0071c5"]
-)
+VENDORS = ["AMD", "NVIDIA", "Intel"]
+colormap = alt.Scale(domain=VENDORS, range=["#ff0000", "#76b900", "#0071c5"])
+# The shape scale gets the same domain as the color scale, so a chart that
+# encodes Vendor in both channels shows one merged Vendor legend, not two.
+vendor_shape = alt.Shape("Vendor:N", scale=alt.Scale(domain=VENDORS))
 
 dfpr = pd.DataFrame(
     pd.melt(
@@ -798,7 +818,7 @@ config_default = {
     "x": "Launch:T",
     "xscale": "linear",
     "yscale": "log",
-    "shape": "Vendor",
+    "shape": vendor_shape,
     "selection_color_fields": [],
     "selection_shape_fields": [],
     "tooltip": ["Launch:T", "Vendor:N", "Model:N"],
@@ -869,6 +889,8 @@ config = {
         "y": "Processing power (GFLOPS):Q",
         "color": "Datatype:N",
         "tooltip": ["Datatype", "Processing power (GFLOPS)"],
+        "trend_groupby": "Datatype",  # one fit per precision
+        "frontier_label": "Fastest GPUs (yearly max)",
     },
     "sm": {
         "df": df[df["SM count"].notnull()],
@@ -910,6 +932,8 @@ config = {
         "y": "Fab (nm):Q",
         "color": vendor_colormap,
         "tooltip": ["Fab (nm)"],
+        "frontier": "min",  # smaller is better
+        "frontier_label": "Finest process (yearly min)",
     },
     "clk": {
         "title": "Clock rate over Time",
@@ -946,7 +970,7 @@ config = {
         "title": "GFLOPS per Watt over Time",
         "color": "Fab (nm):N",
         "y": "Single precision GFLOPS/Watt:Q",
-        "shape": "Vendor",
+        "shape": vendor_shape,
         "tooltip": [
             "Fab (nm)",
             "Single-precision GFLOPS",
@@ -960,7 +984,7 @@ config = {
         "x": "Single-precision GFLOPS:Q",
         "xscale": "log",
         "y": "Single precision GFLOPS/Watt:Q",
-        "shape": "Vendor",
+        "shape": vendor_shape,
         "tooltip": [
             "Fab (nm)",
             "Single-precision GFLOPS",
@@ -974,7 +998,7 @@ config = {
         "x": "Memory Bandwidth (GB/s):Q",
         "xscale": "log",
         "y": "Single precision GFLOPS/Watt:Q",
-        "shape": "Vendor",
+        "shape": vendor_shape,
         "tooltip": ["Fab (nm)", "Memory Bandwidth (GB/s)"],
     },
     "ai": {
@@ -995,7 +1019,7 @@ config = {
         "x": "Single-precision GFLOPS:Q",
         "xscale": "log",
         "y": "Arithmetic intensity (FLOP/B):Q",
-        "shape": "Vendor",
+        "shape": vendor_shape,
         "tooltip": [
             "Fab (nm)",
             "Single-precision GFLOPS",
@@ -1008,7 +1032,7 @@ config = {
         "x": "Memory Bandwidth (GB/s):Q",
         "xscale": "log",
         "y": "Arithmetic intensity (FLOP/B):Q",
-        "shape": "Vendor",
+        "shape": vendor_shape,
         "tooltip": [
             "Fab (nm)",
             "Single-precision GFLOPS",
@@ -1019,7 +1043,7 @@ config = {
         "df": df[df["TDP (Watts)"].notnull()],
         "title": "Power over Time",
         "y": "TDP (Watts)",
-        "shape": "Vendor:N",
+        "shape": vendor_shape,
         "color": "Fab (nm):N",
         "tooltip": ["Fab (nm)", "TDP (Watts)"],
     },
@@ -1028,7 +1052,7 @@ config = {
         "title": "Power density over Time",
         "y": "Watts/mm2",
         "yscale": "linear",
-        "shape": "Vendor:N",
+        "shape": vendor_shape,
         "color": "Fab (nm):N",
         "tooltip": ["Fab (nm)", "TDP (Watts)", "Die size (mm2)", "Watts/mm2"],
     },
@@ -1036,7 +1060,7 @@ config = {
         "df": df[df["Transistor Density (B/mm2)"].notnull()],
         "title": "Transistor density over Time",
         "y": "Transistor Density (B/mm2)",
-        "shape": "Vendor:N",
+        "shape": vendor_shape,
         "color": "Fab (nm):N",
         "tooltip": [
             "Fab (nm)",
@@ -1050,7 +1074,7 @@ config = {
         "xscale": "log",
         "y": "Single-precision GFLOPS/mm2:Q",
         "color": "Fab (nm):N",
-        "shape": "Vendor:N",
+        "shape": vendor_shape,
         "tooltip": [
             "Fab (nm)",
             "Die size (mm2)",
@@ -1073,8 +1097,6 @@ for key in config:
 for key in config:
     # d | other: The values of other take priority when d and other share keys.
     config[key] = config_default | config[key]
-readme = "# GPU Statistics\n\nData sourced from [Wikipedia's NVIDIA GPUs page](https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units), [Wikipedia's AMD GPUs page](https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units), and [Wikipedia's Intel Xe page](https://en.wikipedia.org/wiki/Intel_Xe).\n\n"
-
 script_dir = os.path.dirname(os.path.realpath("__file__"))
 rel_path = "plots"
 outputdir = os.path.join(script_dir, rel_path)
@@ -1092,6 +1114,8 @@ def used_columns(c):
     """Column names a chart's encodings reference. Each field is either a
     shorthand string ("Launch:T") or an Altair channel object (alt.Color)."""
     fields = [c["x"], c["y"], c["color"], c["shape"], *c["tooltip"]]
+    if c.get("trend_groupby"):
+        fields.append(c["trend_groupby"])
     names = [f if isinstance(f, str) else f.shorthand for f in fields]
     return list(dict.fromkeys(stripShorthand(n) for n in names))
 
@@ -1108,6 +1132,172 @@ def trim_df(c):
     return c["df"][cols]
 
 
+# Trend lines on every "over Time" chart: exponential growth, fit as a
+# straight line to log10(value) against launch date by least squares, over
+# GPUs launched in TREND_START or later. Two fits per series:
+#   - all GPUs, which describes the typical part;
+#   - the best GPU of each calendar year (largest value, or smallest where
+#     smaller is better, e.g. feature size), which describes the leading edge.
+# The HTML shows both, each toggled by clicking its legend entry; the
+# "with trend" PDF shows only the all-GPU fit.
+TREND_START = pd.Timestamp("2008-01-01")
+TREND_ALL = "All GPUs"
+TREND_COLORS = ["#222222", "#8e24aa"]  # all GPUs: near-black; yearly best: purple
+TREND_MIN_POINTS = 5
+TREND_PARAM = "trend"
+
+
+def decimal_year(dates):
+    return dates.dt.year + (dates.dt.dayofyear - 1) / 365.25
+
+
+def growth_text(slope):
+    """'+36%/yr' and '2× every 2.2 yr' for a log10-per-year slope."""
+    rate = f"{10**slope - 1:+.0%}/yr"
+    if slope > 0:
+        return rate, f"2× every {np.log10(2) / slope:.1f} yr"
+    if slope < 0:
+        return rate, f"½× every {np.log10(2) / -slope:.1f} yr"
+    return rate, "no change"
+
+
+def frontier_label(c):
+    return c.get("frontier_label") or (
+        "Yearly min" if c.get("frontier") == "min" else "Yearly max"
+    )
+
+
+def trend_frame(c):
+    """Fitted trend lines for chart `c`, one row per drawn point, or None if
+    the chart is not over time. Text columns describe each fit for labels
+    and tooltips."""
+    if c["x"] != "Launch:T":
+        return None
+    yname = stripShorthand(c["y"])
+    data = c["df"][["Launch", yname] + ([c["trend_groupby"]] if c.get("trend_groupby") else [])].copy()
+    data[yname] = pd.to_numeric(data[yname], errors="coerce")
+    data = data[(data["Launch"] >= TREND_START) & (data[yname] > 0)]
+    groups = data.groupby(c["trend_groupby"]) if c.get("trend_groupby") else [("", data)]
+    pick = "idxmin" if c.get("frontier") == "min" else "idxmax"
+    rows = []
+    for series, g in groups:
+        best = g.loc[getattr(g.groupby(g["Launch"].dt.year)[yname], pick)()]
+        for kind, pts in [(TREND_ALL, g), (frontier_label(c), best)]:
+            if len(pts) < TREND_MIN_POINTS:
+                continue
+            t = decimal_year(pts["Launch"])
+            logy = np.log10(pts[yname])
+            slope, intercept = np.polyfit(t, logy, 1)
+            r2 = np.corrcoef(t, logy)[0, 1] ** 2
+            rate, doubling = growth_text(slope)
+            # name the series on charts with several ("Single-precision
+            # GFLOPS" -> "Single"), or the labels can't be told apart
+            name = f"{str(series).split('-')[0].split(' ')[0]}: " if series != "" else ""
+            # many points, so the line also curves correctly on linear axes
+            dates = pd.Series(pd.date_range(pts["Launch"].min(), pts["Launch"].max(), periods=40))
+            rows.append(pd.DataFrame({
+                "Launch": dates,
+                yname: 10 ** (intercept + slope * decimal_year(dates)),
+                "Trend": kind,
+                "Series": series,
+                "Growth": rate,
+                "Doubling": doubling,
+                "Label": f"{name}{rate}\n{doubling}",
+                "R²": round(r2, 2),
+                "GPUs fit": len(pts),
+                "Fit span": f"{pts['Launch'].min().year}–{pts['Launch'].max().year}",
+            }))
+    return pd.concat(rows, ignore_index=True) if rows else None
+
+
+def trend_layers(c, fits, kinds, toggle):
+    """Line + label layers for the fits in `fits` whose kind is in `kinds`.
+    With `toggle`, clicking a kind's legend entry shows/hides its lines and
+    labels, and the legend entry fades while they are hidden."""
+    fits = fits[fits["Trend"].isin(kinds)]
+    x = alt.X(c["x"], scale=alt.Scale(type=c["xscale"]))
+    y = alt.Y(stripShorthand(c["y"]) + ":Q", scale=alt.Scale(type=c["yscale"]))
+    colors = dict(zip([TREND_ALL, frontier_label(c)], TREND_COLORS))
+    stroke_scale = alt.Scale(domain=kinds, range=[colors[k] for k in kinds])
+    tooltip = ["Trend:N"] + (["Series:N"] if c.get("trend_groupby") else []) + [
+        "Growth:N", "Doubling:N", "R²:Q", "GPUs fit:Q", "Fit span:N"]
+
+    if toggle:
+        param = alt.selection_point(
+            name=TREND_PARAM,
+            fields=["Trend"],
+            bind="legend",
+            toggle="true",  # every click flips that entry (default needs shift)
+            clear=False,  # don't let a double-click hide everything
+            # Vega-Lite fades the legend entries that are not selected, but
+            # treats an empty selection as "all selected". A placeholder
+            # value with no legend entry or data keeps the selection from
+            # ever emptying, so with every trend switched off, every entry
+            # still fades.
+            value=[{"Trend": k} for k in kinds] + [{"Trend": "(placeholder)"}],
+        )
+        shown = alt.condition(param, alt.value(1.0), alt.value(0.0), empty=False)
+        legend = alt.Legend(
+            title=f"Trend since {TREND_START.year} (click to toggle)",
+            symbolStrokeWidth=3,
+        )
+    else:
+        shown = alt.value(1.0)
+        legend = alt.Legend(title=f"Trend since {TREND_START.year}", symbolStrokeWidth=3)
+
+    base = alt.Chart(fits).encode(
+        x=x, y=y, detail=["Series:N", "Trend:N"], opacity=shown
+    )
+    casing = base.mark_line(color="white", strokeWidth=6)  # keeps lines legible over points
+    line = base.mark_line(strokeWidth=2.5).encode(
+        stroke=alt.Stroke("Trend:N", scale=stroke_scale, legend=legend),
+        tooltip=tooltip,
+    )
+    if toggle:
+        line = line.add_params(param)
+
+    layers = [casing, line]
+    lines = fits.groupby(["Trend", "Series"])
+    for kind in kinds:
+        color = colors[kind]
+        # All-GPU labels go below the right end of their line; yearly-best
+        # labels above the left end of theirs. The two kinds' lines end near
+        # each other, so labels at the same end would collide.
+        all_gpus = kind == TREND_ALL
+        anchors = lines.tail(1) if all_gpus else lines.head(1)
+        style = dict(
+            align="right" if all_gpus else "left",
+            baseline="top" if all_gpus else "bottom",
+            dx=-2 if all_gpus else 2, dy=8 if all_gpus else -8,
+            fontSize=14, fontWeight="bold", lineBreak="\n",
+        )
+        text = alt.Chart(anchors[anchors["Trend"] == kind]).encode(
+            x=x, y=y, text="Label:N", opacity=shown, tooltip=tooltip
+        )
+        layers += [
+            text.mark_text(**style, stroke="white", strokeWidth=4, strokeJoin="round"),
+            text.mark_text(**style, color=color),
+        ]
+    return layers
+
+
+readme = f"""# GPU Statistics
+
+Data sourced from [Wikipedia's NVIDIA GPUs page](https://en.wikipedia.org/wiki/List_of_Nvidia_graphics_processing_units), [Wikipedia's AMD GPUs page](https://en.wikipedia.org/wiki/List_of_AMD_graphics_processing_units), [Wikipedia's Intel Xe page](https://en.wikipedia.org/wiki/Intel_Xe), and [Wikipedia's Intel Arc page](https://en.wikipedia.org/wiki/Intel_Arc). Boards with more than one GPU (e.g., GeForce GTX 690, Radeon Pro Duo) are left out.
+
+## Trend lines
+
+Every plot over time has exponential trend lines fit to GPUs launched in {TREND_START.year} or later. Each fit is a least-squares straight line through log(value) against launch date. Its label gives the annual growth rate and the doubling (or halving) time. There are two fits per data series:
+
+- **{TREND_ALL}** fits every GPU, so it describes the typical part.
+- **Yearly max** fits only the best GPU launched in each calendar year, so it describes the leading edge. On Processing Power this is labeled "fastest GPUs"; on Feature size the best is the smallest, so it is the yearly minimum.
+
+In the HTML plots, click a trend's legend entry to hide or show it; hover over a line for its R² and the number of GPUs fit. Each over-time plot has two PDFs: one without trend lines and one with the {TREND_ALL} trend.
+
+## Plots
+
+"""
+
 for key in config:
     color_selection = alt.selection_point(encodings=["color"], bind="legend")
     shape_selection = alt.selection_point(encodings=["shape"], bind="legend")
@@ -1115,10 +1305,6 @@ for key in config:
         {"and": [color_selection, shape_selection]}
     )
 
-    # selection = alt.selection_point(encodings=["color", "shape"], bind="legend")
-    # selection_shape = alt.selection_point(
-    #     fields=config[key]["selection_shape_fields"], bind="legend"
-    # )
     c = config[key]
     title = c["title"]
     base = (
@@ -1133,9 +1319,8 @@ for key in config:
                 scale=alt.Scale(type=c["yscale"]),
             ),
         )
-        .properties(width=1213, height=750, title=title)
     )
-    chart = (
+    points = (
         base.mark_point()
         .encode(
             color=c["color"],
@@ -1148,76 +1333,30 @@ for key in config:
         .add_params(shape_selection)
     )
 
-    # indexed by [xscale][yscale]
-    # there is no model for log-log
-    regression_method = {
-        "linear": {"linear": "linear", "log": "exp"},
-        "log": {"linear": "log", "log": None},
-    }
+    def finish(*layers):
+        # trend lines use the stroke channel, so their legend stays separate
+        # from the points' color legend without any scale resolution
+        return alt.layer(*layers).properties(width=1213, height=750, title=title)
 
-    if False and regression_method[c["xscale"]][c["yscale"]]:
-        # we set lchart to layer (chart, base)
-        line_selection = alt.selection_point(encodings=["color"], bind="legend")
-        # bind_checkbox = alt.binding_checkbox(name="Toggle best-fit line")
-        # param_checkbox = alt.param(bind=bind_checkbox)
-        chart = (
-            alt.layer(
-                chart,
-                base.transform_regression(
-                    on=stripShorthand(c["x"]),
-                    regression=stripShorthand(c["y"]),
-                    # groupby=[stripShorthand(c["color"])],
-                    method=regression_method[c["xscale"]][c["yscale"]],
-                )
-                .mark_line(opacity=0.5)
-                .transform_calculate(Fit='"LinReg"')
-                .encode(stroke="Fit:N"),
-                base.transform_regression(
-                    on=stripShorthand(c["x"]),
-                    regression=stripShorthand(c["y"]),
-                    # groupby=[stripShorthand(c["color"])],
-                    method=regression_method[c["xscale"]][c["yscale"]],
-                    params=True,
-                )
-                .mark_text(align="left", lineBreak="\n")
-                .encode(
-                    x=alt.value(150),  # pixels from left
-                    y=alt.value(250),  # pixels from top
-                    text="params:N",
-                )
-                .transform_calculate(
-                    params='"r² = " + round(datum.rSquared * 100)/100 + \
-    "      y = " + round(datum.coef[0] * 10)/10 + " + e ^ (" + \
-    round(datum.coef[1] * 10000)/10000 + "x" + ")" + \n + " "'
-                ),
-            )
-            .encode(
-                # opacity=alt.condition(param_checkbox, alt.value(1.0), alt.value(0.05)),
-                # alt.Color("Regression:N"),
-            )
-            .interactive()
-            .add_params(line_selection)
-            .resolve_scale(color="independent")
+    fits = trend_frame(c)
+    # percent-encode: Markdown link targets can't contain spaces
+    def link(text, filename):
+        return f"[{text}](plots/{quote(filename)})"
+
+    links = [link("html", f"{title}.html"), link("pdf", f"{title}.pdf")]
+    finish(points).save(os.path.join(outputdir, title + ".pdf"), engine="vl-convert")
+    if fits is None:
+        finish(points).save(os.path.join(outputdir, title + ".html"), inline=True)
+    else:
+        kinds = [TREND_ALL, frontier_label(c)]
+        finish(points, *trend_layers(c, fits, kinds, toggle=True)).save(
+            os.path.join(outputdir, title + ".html"), inline=True
         )
-        # b = base.transform_regression(
-        #     on=stripShorthand(c["x"]),
-        #     regression=stripShorthand(c["y"]),
-        #     method=regression_method[c["xscale"]][c["yscale"]],
-        #     params=True,
-        # ).mark_line()
-        # print(title, altair_transform.extract_data(b))
-
-    # chart = (
-    #     chart.interactive()
-    #     .add_params(color_selection)
-    #     .add_params(shape_selection)
-    #     # .add_params(param_checkbox)
-    # )
-
-    chart.save(os.path.join(outputdir, title + ".pdf"), engine="vl-convert")
-    # vf.save_html(chart, os.path.join(outputdir, title + ".html"))
-    chart.save(os.path.join(outputdir, title + ".html"), inline=True)
-    readme += f"- {title} [[html](plots/{title}.html), [pdf](plots/{title}.pdf)]\n"
+        finish(points, *trend_layers(c, fits, [TREND_ALL], toggle=False)).save(
+            os.path.join(outputdir, title + " with trend.pdf"), engine="vl-convert"
+        )
+        links.append(link("pdf with trend", f"{title} with trend.pdf"))
+    readme += f"- {title} [{', '.join(links)}]\n"
 
 with open(os.path.join(outputdir, "../README.md"), "w") as f:
     f.write(readme)
